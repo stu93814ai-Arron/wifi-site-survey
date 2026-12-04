@@ -1,0 +1,9 @@
+.venv/
+build/
+dist/
+data/
+__pycache__/
+*.pyc
+_api_test.py
+_wifi_probe.py
+*.pdf

@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>無線場勘</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="boot" class="boot">正在準備場勘工具…</div>
+  <div id="app" class="app hidden">
+    <header class="top">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <div>
+          <strong>無線場勘</strong>
+          <em id="projectTitle">尚未開啟專案</em>
+        </div>
+      </div>
+      <span id="saveState" class="save-state">尚未開啟</span>
+      <div class="top-actions">
+        <button id="btnNew" class="ghost" type="button">新專案</button>
+        <button id="btnOpen" class="ghost" type="button">開啟</button>
+        <button id="btnSave" class="ghost" type="button">儲存</button>
+        <button id="btnPdf" class="primary" type="button">匯出 PDF</button>
+      </div>
+    </header>
+
+    <section id="empty" class="empty hidden">
+      <div class="empty-card">
+        <span class="mark lg" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <h1>把平面圖攤開，沿著辦公室測一輪</h1>
+        <p>一次匯入全部樓層。定點各測一次，走路則先錄再把路線畫回圖上。2.4G 與 5G 同一次掃描一起記錄。</p>
+        <div class="empty-actions">
+          <button id="btnEmptyNew" class="primary" type="button">建立場勘</button>
+          <button id="btnEmptyOpen" class="ghost" type="button">開啟既有專案</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="workspace" class="workspace hidden">
+      <aside class="side left">
+        <section>
+          <h2>場所</h2>
+          <label>名稱<input id="siteName" type="text" maxlength="80"></label>
+          <label>地址<input id="address" type="text" maxlength="160"></label>
+          <div class="split">
+            <label>調查人<input id="surveyor" type="text" maxlength="40"></label>
+            <label>日期<input id="date" type="date"></label>
+          </div>
+        </section>
+        <section>
+          <h2>目標 Wi-Fi</h2>
+          <p class="hint">走一次就同時記下 2.4G 與 5G，不用分兩趟。</p>
+          <button id="btnScan" class="block" type="button">掃描附近網路</button>
+          <div id="ssidPick" class="ssid-pick">尚未選擇</div>
+          <div id="ssidList" class="ssid-list"></div>
+        </section>
+        <section class="grow">
+          <div class="section-head">
+            <h2>平面圖</h2>
+            <button id="btnUpload" class="ghost sm" type="button">匯入</button>
+            <input id="fileFloors" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" multiple hidden>
+          </div>
+          <p class="hint">可一次選取全部樓層。不需要比例尺，圖上的色塊是測完之後的大致分布。</p>
+          <div id="floorList" class="floor-list"></div>
+        </section>
+        <p class="foot">檢測資料只存在這台電腦。</p>
+      </aside>
+
+      <main class="stage">
+        <div class="toolbar">
+          <div class="seg" id="tools">
+            <button type="button" data-tool="pan" class="on">平移</button>
+            <button type="button" data-tool="spot">定點</button>
+            <button type="button" data-tool="draw">畫路線</button>
+          </div>
+          <div class="seg" id="bands">
+            <button type="button" data-band="best" class="on">合併</button>
+            <button type="button" data-band="2.4">2.4G</button>
+            <button type="button" data-band="5">5G</button>
+          </div>
+          <label class="check"><input id="showHeat" type="checkbox" checked>色塊</label>
+          <button id="btnFit" class="ghost sm" type="button">全圖</button>
+          <span id="zoomLabel" class="muted">100%</span>
+          <span class="spacer"></span>
+          <button id="btnRecord" class="primary" type="button">開始錄製</button>
+        </div>
+        <div class="viewport">
+          <canvas id="map"></canvas>
+          <div id="recordBanner" class="record-banner hidden">
+            <div>
+              <span>錄製中</span>
+              <strong id="bannerTime">00:00</strong>
+            </div>
+            <em id="bannerRead">尚未取得讀數</em>
+            <button id="btnBannerStop" class="danger" type="button">停止並畫路線</button>
+          </div>
+          <div id="mapLegend" class="map-legend"></div>
+        </div>
+        <div id="statusBar" class="status-bar"></div>
+      </main>
+
+      <aside class="side right">
+        <div id="detail"></div>
+        <section>
+          <h2>判斷門檻</h2>
+          <p class="hint">高於或等於綠色，視為這台筆電開視訊會議不會中斷。完全掃不到指定的 Wi-Fi 則畫成黑色。</p>
+          <div id="gradient" class="gradient"></div>
+          <label>優良（dBm 以上）<input id="thGreen" type="number" min="-85" max="-40" step="1"></label>
+          <label>低於這個值視為不足<input id="thRed" type="number" min="-95" max="-45" step="1"></label>
+          <label class="range-label">色塊範圍 <span id="radiusWord">中</span>
+            <input id="heatRadius" type="range" min="0.06" max="0.45" step="0.01">
+          </label>
+          <label>走路取樣
+            <select id="interval">
+              <option value="2000">每 2 秒</option>
+              <option value="3000" selected>每 3 秒</option>
+              <option value="5000">每 5 秒</option>
+            </select>
+          </label>
+        </section>
+        <section class="grow">
+          <h2>本層紀錄</h2>
+          <div id="recordList" class="record-list"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+  <div id="modal" class="modal hidden"></div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
