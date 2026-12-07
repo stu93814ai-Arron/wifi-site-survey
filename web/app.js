@@ -330,13 +330,18 @@ function placeSamples(route) {
   });
 }
 
-function collectSamples(floor, band) {
+function collectSamples(floor, band, scope = { spots: true, routeId: "" }) {
   const samples = [];
-  for (const spot of floor.spots) {
-    const value = metric(spot.reading, band);
-    samples.push({ x: spot.x, y: spot.y, v: value.seen ? value.value : UNSEEN });
+  if (scope.spots !== false) {
+    for (const spot of floor.spots) {
+      const value = metric(spot.reading, band);
+      samples.push({ x: spot.x, y: spot.y, v: value.seen ? value.value : UNSEEN });
+    }
   }
-  for (const route of floor.routes) {
+  const routes = scope.routeId
+    ? floor.routes.filter((route) => route.id === scope.routeId)
+    : [];
+  for (const route of routes) {
     if (route.status !== "ready") continue;
     for (const point of placeSamples(route)) {
       const value = metric(point.reading, band);
@@ -421,7 +426,9 @@ function buildHeat(samples, radiusNorm, aspect, longSide) {
   return canvas;
 }
 
-function ensureHeat(floor, aspect, longSide, band) {
+function ensureHeat(floor, aspect, longSide, band, scope) {
+  const heatScope = scope || { spots: true, routeId: "" };
+  const scopeKey = `${heatScope.spots !== false ? "spots" : "nos"}:${heatScope.routeId || ""}`;
   const cache = state.heatCache;
   const thresholds = state.project.thresholds;
   if (
@@ -432,11 +439,12 @@ function ensureHeat(floor, aspect, longSide, band) {
     cache.radius === state.project.heatRadius &&
     cache.green === thresholds.green &&
     cache.red === thresholds.red &&
-    cache.longSide === longSide
+    cache.longSide === longSide &&
+    cache.scopeKey === scopeKey
   ) {
     return cache.canvas;
   }
-  const canvas = buildHeat(collectSamples(floor, band), state.project.heatRadius, aspect, longSide);
+  const canvas = buildHeat(collectSamples(floor, band, heatScope), state.project.heatRadius, aspect, longSide);
   state.heatCache = {
     canvas,
     floorId: floor.id,
@@ -446,6 +454,7 @@ function ensureHeat(floor, aspect, longSide, band) {
     green: thresholds.green,
     red: thresholds.red,
     longSide,
+    scopeKey,
   };
   return canvas;
 }
@@ -485,15 +494,20 @@ function draw() {
     w: size.w * state.camera.scale,
     h: size.h * state.camera.scale,
   };
+  const shownRouteId = state.drawing
+    ? ""
+    : (state.selected?.type === "route" ? state.selected.id : "");
   paintFloor(ctx, floor, state.image, frame, {
     band: state.band,
     heat: $("showHeat").checked,
     heatSize: 300,
+    heatScope: shownRouteId ? { spots: false, routeId: shownRouteId } : { spots: true, routeId: "" },
     labels: true,
     marker: 8,
     line: 3,
     font: 12,
     selected: state.selected,
+    onlyRouteId: shownRouteId,
     draft: state.draft,
     drawing: state.drawing,
     pointer: state.pointer,
@@ -508,28 +522,36 @@ function paintFloor(ctx, floor, image, frame, options) {
   ctx.clip();
   ctx.imageSmoothingEnabled = frame.w < image.naturalWidth;
   ctx.drawImage(image, frame.x, frame.y, frame.w, frame.h);
+  const heatScope = options.heatScope || { spots: true, routeId: "" };
   if (options.heat) {
-    const heat = ensureHeat(floor, image.naturalWidth / image.naturalHeight, options.heatSize, options.band);
+    const heat = ensureHeat(floor, image.naturalWidth / image.naturalHeight, options.heatSize, options.band, heatScope);
     if (heat) ctx.drawImage(heat, frame.x, frame.y, frame.w, frame.h);
   }
   const to = (point) => [frame.x + point.x * frame.w, frame.y + point.y * frame.h];
   const selected = options.selected || null;
   const font = options.font || 12;
-  for (const route of floor.routes) {
-    if (route.status !== "ready" || route.points.length < 2) continue;
+  const visibleRoutes = floor.routes.filter((route) => {
+    if (route.status !== "ready" || route.points.length < 2) return false;
+    if (options.onlyRouteId) return route.id === options.onlyRouteId;
+    return false;
+  });
+  for (const route of visibleRoutes) {
     strokePath(ctx, route.points.map(to), "rgba(255,255,255,0.9)", options.line + 3);
     strokePath(ctx, route.points.map(to), "#17324a", options.line);
-    for (const sample of placeSamples(route)) {
+    const located = placeSamples(route);
+    located.forEach((sample, index) => {
       const at = to(sample);
       const value = metric(sample.reading, options.band);
       const rgb = colorize(value.seen ? value.value : UNSEEN, state.project.thresholds);
-      dot(ctx, at[0], at[1], Math.max(3.5, options.marker * 0.55), rgb, selected?.type === "route" && selected.id === route.id);
-    }
+      dot(ctx, at[0], at[1], Math.max(3.5, options.marker * 0.55), rgb, true);
+      if (options.numberSamples !== false) {
+        label(ctx, at[0], at[1] - font - 8, String(index + 1), false, Math.max(11, font * 0.85));
+      }
+    });
     if (selected?.type === "route" && selected.id === route.id) {
-      route.points.forEach((point, index) => {
+      route.points.forEach((point) => {
         const at = to(point);
-        dot(ctx, at[0], at[1], options.marker * 0.7, [23, 50, 74], true);
-        label(ctx, at[0], at[1] - font - 4, String(index + 1), false, font);
+        dot(ctx, at[0], at[1], options.marker * 0.45, [23, 50, 74], true);
       });
     }
   }
@@ -934,9 +956,13 @@ function renderDetail() {
           <div><span>5G</span><strong id="live5">—</strong></div>
         </div>
         <div id="liveCount">已記錄 ${recordingRoute()?.samples.length || 0} 次</div>
-        <button id="btnStop" class="danger" type="button">停止並畫路線</button>
+        <div class="actions">
+          <button id="btnStop" class="danger" type="button">停止並畫路線</button>
+          <button id="btnRerecordLive" class="ghost" type="button">重錄</button>
+        </div>
       </div>`;
     $("btnStop").onclick = stopRecord;
+    $("btnRerecordLive").onclick = () => rerecordRoute(recordingRoute());
     refreshLive();
     return;
   }
@@ -944,11 +970,13 @@ function renderDetail() {
     root.innerHTML = `
       <div class="detail-card">
         <div class="kicker">把剛才走的路畫回平面圖</div>
-        <p class="hint">沿著實際走過的路線，在轉彎處點一下。至少兩點。雙擊或 Enter 結束。</p>
+        <p class="hint">沿著實際走過的路線，在轉彎處點一下。至少兩點。雙擊或 Enter 結束。線畫錯按「取消重畫」；訊號要重走按「重錄」。</p>
         <strong>已點 ${state.drawing.points.length} 個轉彎</strong>
         <div class="actions">
           <button id="btnFinish" class="primary" type="button">完成路線</button>
           <button id="btnUndoPoint" class="ghost" type="button">退回一點</button>
+          <button id="btnClearDraw" class="ghost" type="button">取消重畫</button>
+          <button id="btnRerecordDraw" class="ghost" type="button">重錄</button>
         </div>
       </div>`;
     $("btnFinish").onclick = finishDrawing;
@@ -956,6 +984,16 @@ function renderDetail() {
       state.drawing.points.pop();
       draw();
       renderDetail();
+    };
+    $("btnClearDraw").onclick = () => {
+      state.drawing.points = [];
+      state.pointer = null;
+      draw();
+      renderDetail();
+    };
+    $("btnRerecordDraw").onclick = () => {
+      const route = floor?.routes.find((item) => item.id === state.drawing.routeId);
+      rerecordRoute(route);
     };
     return;
   }
@@ -989,7 +1027,7 @@ function renderDetail() {
       <div class="detail-card">
         <label>定點名稱<input id="spotName" type="text" maxlength="40" value="${esc(spot.name)}"></label>
         <div class="pill"><i class="dot ${status.key}"></i>${status.label}${best.seen ? ` · ${Math.round(best.value)} dBm` : ""}</div>
-        ${best.seen ? `<p class="mac-line">採用 ${best.band === "2.4" ? "2.4G" : `${esc(best.band)}G`} · BSSID ${adoptedMac}</p>` : ""}
+        ${best.seen ? `<p class="mac-line">${spot.reading?.roam === "connected" ? "目前連線" : "聽得較強"} ${best.band === "2.4" ? "2.4G" : best.band === "?" ? "" : `${esc(best.band)}G`} · BSSID ${adoptedMac}</p>` : ""}
         <div class="live-grid">${bandBox(spot.reading, "2.4", "2.4G")}${bandBox(spot.reading, "5", "5G")}${band6}</div>
         <p class="hint">${esc(_clock(spot.reading?.time))}　${latency?.avgMs != null ? `延遲 ${latency.avgMs} ms` : "尚未測試延遲"}</p>
         <div class="actions">
@@ -1017,6 +1055,7 @@ function renderDetail() {
         <p class="hint">${esc(routeSummary(route))}</p>
         <div class="actions">
           ${route.status === "needs_path" ? '<button id="btnDrawRoute" class="primary" type="button">在圖上畫路線</button>' : '<button id="btnRedraw" class="ghost" type="button">重畫路線</button>'}
+          <button id="btnRerecord" class="ghost" type="button">重錄</button>
           <button id="btnDeleteRoute" class="ghost" type="button">刪除</button>
         </div>
       </div>`;
@@ -1033,6 +1072,7 @@ function renderDetail() {
       bumpHeat();
       touch();
     });
+    $("btnRerecord")?.addEventListener("click", () => rerecordRoute(route));
     $("btnDeleteRoute").onclick = () => removeRoute(route.id);
     return;
   }
@@ -1040,7 +1080,7 @@ function renderDetail() {
     <div class="detail-card">
       <div class="kicker">兩種檢測</div>
       <p class="hint">定點：選「定點」，在圖上點位置，再按偵測。可放很多點。</p>
-      <p class="hint">路線：按「開始錄製」走一段路，停止後把怎麼走畫回圖上。</p>
+      <p class="hint">路線：按「開始錄製」走一段路，停止後把怎麼走畫回圖上。一次只顯示一條路線，點選路線才會看到編號。</p>
       <p class="hint">合併圖採用 2.4G 與 5G 裡較強的那個，用來表示這裡開視訊較可能得到的品質。</p>
     </div>`;
 }
@@ -1111,7 +1151,10 @@ function updateStatus() {
   let text = "拖曳平移、滾輪縮放。點一下可選取測點或路線。";
   if (!currentFloor()) text = "先匯入平面圖。PNG 與 JPG 都可以，一次可選很多張。";
   else if (state.recording) text = "錄製中。沿著要檢查的路走動，走完按停止，再把路線畫到圖上。";
-  else if (state.drawing) text = "在轉彎處點一下。雙擊或按 Enter 結束這條路線。";
+  else if (state.drawing) text = "在轉彎處點一下。雙擊或 Enter 結束。畫錯按「取消重畫」，要重走按「重錄」。";
+  else if (state.selected?.type === "route") text = "這張圖只顯示目前選取的路線，編號對應報告裡的每一段。";
+  if (state.band === "2.4") text = `目前只畫 2.4G。${text}`;
+  else if (state.band === "5") text = `目前只畫 5G。${text}`;
   else if (state.tool === "spot") text = "在要測的位置點一下，然後按「偵測此點」。檢測時請站著不要移動。";
   const wifi = state.wifi?.ok ? `${state.wifi.interface} · ${state.wifi.state}` : (state.wifi?.error || "");
   $("statusBar").textContent = wifi ? `${text}　${wifi}` : text;
@@ -1286,24 +1329,16 @@ async function removeRoute(id) {
   draw();
 }
 
-async function toggleRecord() {
-  if (state.recording) {
-    stopRecord();
-    return;
-  }
-  const floor = currentFloor();
-  if (!floor) return toast("請先匯入平面圖。");
-  if (!state.project.targetSsid) return toast("請先選擇要檢測的 Wi-Fi。");
-  if (state.drawing) return toast("請先完成正在畫的路線。");
-  const route = {
-    id: uid(),
-    name: `路線 ${floor.routes.length + 1}`,
-    status: "recording",
-    points: [],
-    samples: [],
-  };
-  floor.routes.push(route);
+function armRecording(route, floor) {
   state.recordGen += 1;
+  route.status = "recording";
+  state.drawing = null;
+  state.pointer = null;
+  state.tool = "pan";
+  for (const button of $("tools").querySelectorAll("button")) {
+    button.classList.toggle("on", button.dataset.tool === "pan");
+  }
+  state.floorId = floor.id;
   state.recording = { routeId: route.id, floorId: floor.id, started: Date.now(), gen: state.recordGen };
   state.selected = { type: "route", id: route.id };
   $("btnRecord").textContent = "停止並畫路線";
@@ -1314,14 +1349,58 @@ async function toggleRecord() {
   renderDetail();
   renderRecordList();
   updateStatus();
+  draw();
   recordLoop(state.recordGen, route.id, floor.id);
 }
 
+async function rerecordRoute(route) {
+  const floor = currentFloor();
+  if (!floor || !route) return;
+  if (!state.project.targetSsid) return toast("請先選擇要檢測的 Wi-Fi。");
+  const ok = await confirmBox("清掉這條路線已錄的訊號和畫好的線，重新走一遍？", "重錄");
+  if (!ok) return;
+  state.recording = null;
+  state.recordGen += 1;
+  route.samples = [];
+  route.points = [];
+  armRecording(route, floor);
+  toast("已清空這條路線，請重新走一遍。");
+}
+
+async function toggleRecord() {
+  if (state.recording) {
+    stopRecord();
+    return;
+  }
+  const floor = currentFloor();
+  if (!floor) return toast("請先匯入平面圖。");
+  if (!state.project.targetSsid) return toast("請先選擇要檢測的 Wi-Fi。");
+  if (state.drawing) return toast("請先完成正在畫的路線，或按重錄。");
+  const route = {
+    id: uid(),
+    name: `路線 ${floor.routes.length + 1}`,
+    status: "recording",
+    points: [],
+    samples: [],
+  };
+  floor.routes.push(route);
+  armRecording(route, floor);
+}
+
 async function recordLoop(gen, routeId, floorId) {
+  const startedAt = state.recording?.started || Date.now();
+  let slot = 0;
   while (state.recording && state.recordGen === gen) {
-    const started = Date.now();
+    const interval = Math.max(1000, Number(state.project.sampleIntervalMs) || 2000);
+    const target = startedAt + slot * interval;
+    const delay = target - Date.now();
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    if (!state.recording || state.recordGen !== gen) return;
     try {
-      const reading = await api("/api/wifi/measure", { method: "POST", body: { ssid: state.project.targetSsid } });
+      const reading = await api("/api/wifi/measure", {
+        method: "POST",
+        body: { ssid: state.project.targetSsid, quick: true },
+      });
       if (!state.recording || state.recordGen !== gen) return;
       const floor = state.project.floors.find((item) => item.id === floorId);
       const route = floor?.routes.find((item) => item.id === routeId);
@@ -1334,8 +1413,7 @@ async function recordLoop(gen, routeId, floorId) {
       if (state.recordGen !== gen) return;
       toast(error.message);
     }
-    const wait = Math.max(300, state.project.sampleIntervalMs - (Date.now() - started));
-    await new Promise((resolve) => setTimeout(resolve, wait));
+    slot += 1;
   }
 }
 
@@ -1485,10 +1563,10 @@ function closeModal() {
   state.modal = false;
 }
 
-function confirmBox(message) {
+function confirmBox(message, okLabel = "刪除") {
   return new Promise((resolve) => {
     showModal(
-      `<h3>請確認</h3><p>${esc(message)}</p><div class="modal-actions"><button id="modalCancel" class="ghost" type="button">取消</button><button id="modalOk" class="danger" type="button">刪除</button></div>`,
+      `<h3>請確認</h3><p>${esc(message)}</p><div class="modal-actions"><button id="modalCancel" class="ghost" type="button">取消</button><button id="modalOk" class="danger" type="button">${esc(okLabel)}</button></div>`,
       () => {
         $("modalCancel").onclick = () => { closeModal(); resolve(false); };
         $("modalOk").onclick = () => { closeModal(); resolve(true); };
@@ -1679,8 +1757,16 @@ async function exportPdf() {
   try {
     const floors = [];
     for (const floor of state.project.floors) {
-      const image = await renderExport(floor);
-      if (image) floors.push({ floorId: floor.id, image });
+      const overview = await renderBandImages(floor, "");
+      const routes = [];
+      for (const route of floor.routes) {
+        if (route.status !== "ready" || route.points.length < 2) continue;
+        const pictures = await renderBandImages(floor, route.id);
+        routes.push({ routeId: route.id, image: pictures.image, images: pictures.images });
+      }
+      if (overview.image || routes.length) {
+        floors.push({ floorId: floor.id, image: overview.image, images: overview.images, routes });
+      }
     }
     if (host) {
       const saved = await api(`/api/projects/${state.project.id}/report`, {
@@ -1706,7 +1792,26 @@ async function exportPdf() {
   }
 }
 
-async function renderExport(floor) {
+function floorHasBand(floor, band) {
+  const readings = [];
+  for (const spot of floor.spots) if (spot.reading) readings.push(spot.reading);
+  for (const route of floor.routes) {
+    for (const sample of route.samples || []) if (sample.reading) readings.push(sample.reading);
+  }
+  return readings.some((reading) => reading.bands?.[band]);
+}
+
+async function renderBandImages(floor, routeId) {
+  const split = floorHasBand(floor, "2.4") && floorHasBand(floor, "5");
+  const bands = split ? ["2.4", "5"] : ["best"];
+  const images = {};
+  for (const band of bands) {
+    images[band] = await renderExport(floor, { routeId, band });
+  }
+  return { images, image: images.best || images["5"] || images["2.4"] || "" };
+}
+
+async function renderExport(floor, scope) {
   const image = await loadFloorImage(floor);
   const width = 1500;
   const mapHeight = Math.round(width * image.naturalHeight / image.naturalWidth);
@@ -1718,15 +1823,19 @@ async function renderExport(floor) {
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   const previous = state.heatCache;
+  const routeId = scope?.routeId || "";
   paintFloor(ctx, floor, image, { x: 0, y: 0, w: width, h: mapHeight }, {
-    band: "best",
+    band: scope?.band || "best",
     heat: true,
     heatSize: 720,
-    labels: true,
+    heatScope: routeId ? { spots: false, routeId } : { spots: true, routeId: "" },
+    labels: !routeId,
     marker: Math.max(8, width / 170),
     line: Math.max(2, width / 520),
-    font: 20,
+    font: 22,
     selected: null,
+    onlyRouteId: routeId,
+    numberSamples: Boolean(routeId),
   });
   state.heatCache = previous;
   drawExportLegend(ctx, width, mapHeight, legendHeight);

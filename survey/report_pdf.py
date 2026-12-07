@@ -156,6 +156,7 @@ def _rows_for_floor(floor: dict, green: int, red: int) -> list[dict]:
             rows.append(
                 {
                     "kind": route.get("name") or "路線",
+                    "routeId": route.get("id") or "",
                     "name": f"{index}",
                     "reading": sample.get("reading"),
                     "key": key,
@@ -248,6 +249,36 @@ def _sheet_columns(show_6: bool) -> list[tuple[str, str, str]]:
     ]
 
 
+def _row_html(row: dict, show_6: bool) -> str:
+    reading = row.get("reading") or {}
+    cells = [
+        _td("kind", _esc(row.get("kind"))),
+        _td("name", _esc(row.get("name"))),
+        _td("sig", _band_text(reading, "2.4")),
+        _td("mac", _bssid_cell(reading, "2.4")),
+        _td("sig", _band_text(reading, "5")),
+        _td("mac", _bssid_cell(reading, "5")),
+    ]
+    if show_6:
+        cells.extend(
+            [
+                _td("sig", _band_text(reading, "6")),
+                _td("mac", _bssid_cell(reading, "6")),
+            ]
+        )
+    cells.extend(
+        [
+            _td("sig", "—" if row.get("rssi") is None else f"{row['rssi']} dBm"),
+            _td("mac", _best_bssid_cell(reading)),
+            _td("band", _esc({"2.4": "2.4G", "5": "5G", "6": "6G"}.get(row.get("band"), "—"))),
+            _td("status", _esc(row.get("label"))),
+            _td("late", _esc(_latency(reading))),
+            _td("when", _esc(_clock(reading.get("time") or ""))),
+        ]
+    )
+    return f"<tr class=\"{_esc(row.get('key'))}\">" + "".join(cells) + "</tr>"
+
+
 def _sheet_table(show_6: bool, body_rows: list[str]) -> str:
     columns = _sheet_columns(show_6)
     colgroup = "".join(f'<col style="width:{width}">' for _css, _label, width in columns)
@@ -265,6 +296,23 @@ def _sheet_table(show_6: bool, body_rows: list[str]) -> str:
 
 def _td(css: str, inner: str) -> str:
     return f'<td class="{css}">{inner}</td>'
+
+
+def _band_figures(image_uris: dict[str, str], base: str, title: str) -> str:
+    titled = []
+    for key, label in (("2.4", "2.4G"), ("5", "5G")):
+        uri = image_uris.get(f"{base}::{key}")
+        if uri:
+            titled.append((label, uri))
+    if len(titled) >= 2:
+        return "".join(
+            f"<h3>{_esc(title)} · {_esc(label)}</h3><div class='figure'><img src='{_esc(uri)}' alt='{_esc(title)} {_esc(label)}'></div>"
+            for label, uri in titled
+        )
+    single = image_uris.get(base) or (titled[0][1] if titled else "")
+    if not single:
+        return "<p class='missing'>這張平面圖沒有可輸出的畫面。</p>"
+    return f"<h3>{_esc(title)}</h3><div class='figure'><img src='{_esc(single)}' alt='{_esc(title)}'></div>"
 
 
 def render_html(project: dict, image_uris: dict[str, str]) -> str:
@@ -304,57 +352,35 @@ def render_html(project: dict, image_uris: dict[str, str]) -> str:
     )
     floors_html = []
     for floor in project.get("floors") or []:
-        image = image_uris.get(floor["id"])
-        figure = (
-            f"<img src='{_esc(image)}' alt='{_esc(floor.get('name') or '')}'>"
-            if image
-            else "<p class='missing'>這張平面圖沒有可輸出的畫面。</p>"
-        )
+        figure = _band_figures(image_uris, floor["id"], "定點")
         floor_rows = _rows_for_floor(floor, green, red)
-        show_6 = any(_band_item(row.get("reading"), "6") for row in floor_rows)
-        body_rows = []
-        for row in floor_rows:
-            reading = row["reading"] or {}
-            cells = [
-                _td("kind", _esc(row["kind"])),
-                _td("name", _esc(row["name"])),
-                _td("sig", _band_text(reading, "2.4")),
-                _td("mac", _bssid_cell(reading, "2.4")),
-                _td("sig", _band_text(reading, "5")),
-                _td("mac", _bssid_cell(reading, "5")),
-            ]
-            if show_6:
-                cells.extend(
-                    [
-                        _td("sig", _band_text(reading, "6")),
-                        _td("mac", _bssid_cell(reading, "6")),
-                    ]
-                )
-            cells.extend(
-                [
-                    _td("sig", "—" if row["rssi"] is None else f"{row['rssi']} dBm"),
-                    _td("mac", _best_bssid_cell(reading)),
-                    _td("band", _esc({"2.4": "2.4G", "5": "5G", "6": "6G"}.get(row["band"], "—"))),
-                    _td("status", _esc(row["label"])),
-                    _td("late", _esc(_latency(reading))),
-                    _td("when", _esc(_clock(reading.get("time") or ""))),
-                ]
-            )
-            body_rows.append(f"<tr class=\"{_esc(row['key'])}\">" + "".join(cells) + "</tr>")
-        route_notes = []
+        spot_rows = [row for row in floor_rows if row.get("kind") == "定點"]
+        spot_section = ""
+        if spot_rows:
+            show_spot_6 = any(_band_item(row.get("reading"), "6") for row in spot_rows)
+            spot_section = _sheet_table(show_spot_6, [_row_html(row, show_spot_6) for row in spot_rows])
+        route_blocks = []
         for route in floor.get("routes") or []:
-            route_notes.append(
-                f"<p class='route-note'><strong>{_esc(route.get('name') or '路線')}</strong>　{_esc(_route_stats(route, green, red))}</p>"
+            route_rows = [row for row in floor_rows if row.get("routeId") == route.get("id")]
+            route_figure = _band_figures(image_uris, f"{floor['id']}::{route.get('id')}", route.get("name") or "路線")
+            show_route_6 = any(_band_item(row.get("reading"), "6") for row in route_rows)
+            route_blocks.append(
+                f"""
+                <section class="route-block">
+                  <p class="route-note">{_esc(_route_stats(route, green, red))}。圖上的編號與下表編號相同。筆電有連上這個 Wi-Fi 時，採用 BSSID 是當時實際連上的基地台；沒連上時，則是聽得較強的那一台。</p>
+                  {route_figure}
+                  {_sheet_table(show_route_6, [_row_html(row, show_route_6) for row in route_rows])}
+                </section>
+                """
             )
-        table = _sheet_table(show_6, body_rows)
         floors_html.append(
             f"""
             <section class="floor">
               <h2>{_esc(floor.get("name") or "樓層")}</h2>
-              <div class="figure">{figure}</div>
-              <p class="note">顏色取該點 2.4G 與 5G 中較強的訊號。色塊是測點之間的推估，表中的 dBm 才是實測值。掃不到指定 Wi-Fi 的位置為黑色。</p>
-              {''.join(route_notes)}
-              {table}
+              {figure}
+              <p class="note">定點與每一條路線分開畫。2.4G 與 5G 都量到時，各出一張圖；只有一個頻段時維持一張。畫面上方的「只看 2.4G／只看 5G」與這裡同一套。</p>
+              {spot_section}
+              {''.join(route_blocks)}
             </section>
             """
         )
@@ -377,6 +403,8 @@ def render_html(project: dict, image_uris: dict[str, str]) -> str:
   }}
   h1 {{ margin: 0; font-size: 28px; letter-spacing: 0.04em; }}
   h2 {{ margin: 0 0 8px; font-size: 20px; }}
+  h3 {{ margin: 14px 0 6px; font-size: 16px; }}
+  .route-block {{ break-before: page; }}
   .cover-bar {{
     background: #143528;
     color: white;
@@ -504,13 +532,12 @@ def build_pdf(project: dict, images: dict[str, bytes]) -> tuple[bytes, str]:
     with tempfile.TemporaryDirectory(prefix="survey-pdf-") as temp_name:
         folder = Path(temp_name)
         image_uris: dict[str, str] = {}
-        for floor in project.get("floors") or []:
-            blob = images.get(floor["id"])
+        for key, blob in images.items():
             if not blob:
                 continue
             mime = "image/png" if blob.startswith(b"\x89PNG") else "image/jpeg"
             encoded = base64.b64encode(blob).decode("ascii")
-            image_uris[floor["id"]] = f"data:{mime};base64,{encoded}"
+            image_uris[str(key)] = f"data:{mime};base64,{encoded}"
         html_path = folder / "report.html"
         html_path.write_text(render_html(project, image_uris), encoding="utf-8")
         pdf_path = folder / "report.pdf"

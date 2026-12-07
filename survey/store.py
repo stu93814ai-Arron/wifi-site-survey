@@ -148,6 +148,7 @@ def _reading(raw) -> dict | None:
         "interface": _text(raw.get("interface"), 160),
         "associated": bool(raw.get("associated")),
         "connectedSsid": _text(raw.get("connectedSsid"), 64),
+        "roam": "connected" if raw.get("roam") == "connected" else "strongest",
         "latency": clean_latency,
     }
 

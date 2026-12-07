@@ -87,7 +87,10 @@ def wifi_networks():
 
 @app.post("/api/wifi/measure")
 def wifi_measure(body: dict):
-    return get_scanner().measure(str((body or {}).get("ssid") or ""))
+    return get_scanner().measure(
+        str((body or {}).get("ssid") or ""),
+        quick=bool((body or {}).get("quick")),
+    )
 
 
 @app.post("/api/wifi/ping")
@@ -155,7 +158,22 @@ def project_report(pid: str, body: dict):
         floor_id = str(item.get("floorId") or "")
         if not floor_id:
             continue
-        images[floor_id] = decode_image(str(item.get("image") or ""))
+        if item.get("image"):
+            images[floor_id] = decode_image(str(item.get("image") or ""))
+        for band, picture in (item.get("images") or {}).items():
+            if band in ("2.4", "5", "best") and picture:
+                images[f"{floor_id}::{band}"] = decode_image(str(picture))
+        for route in item.get("routes") or []:
+            if not isinstance(route, dict):
+                continue
+            route_id = str(route.get("routeId") or "")
+            if not route_id:
+                continue
+            if route.get("image"):
+                images[f"{floor_id}::{route_id}"] = decode_image(str(route.get("image") or ""))
+            for band, picture in (route.get("images") or {}).items():
+                if band in ("2.4", "5", "best") and picture:
+                    images[f"{floor_id}::{route_id}::{band}"] = decode_image(str(picture))
     data, filename = build_pdf(project, images)
     payload = body or {}
     save_path = payload.get("savePath")

@@ -251,6 +251,40 @@ def _interface_at(base: int, index: int) -> WLAN_INTERFACE_INFO:
     return ctypes.cast(start, ctypes.POINTER(WLAN_INTERFACE_INFO)).contents
 
 
+def connected_to_target(associated: dict | None, target: str) -> bool:
+    if not associated:
+        return False
+    return str(associated.get("ssid") or "") == target
+
+
+def association_reading(entries: list[dict], associated: dict) -> dict | None:
+    """筆電已連上目標 Wi-Fi 時，採用實際連著的基地台，而不是聽得最大聲的那台。"""
+    mac = str(associated.get("bssid") or "").upper()
+    if not mac or mac == "00:00:00:00:00:00":
+        return None
+    match = next((entry for entry in entries if str(entry.get("bssid") or "").upper() == mac), None)
+    if match is not None:
+        return {
+            "band": match["band"],
+            "rssi": match["rssi"],
+            "channel": match["channel"],
+            "bssid": match["bssid"],
+            "phy": match["phy"],
+            "frequencyMhz": match["frequencyMhz"],
+        }
+    quality = associated.get("signalQuality")
+    if not isinstance(quality, int):
+        return {"band": "?", "rssi": -100, "channel": 0, "bssid": mac, "phy": associated.get("phy") or "", "frequencyMhz": 0}
+    return {
+        "band": "?",
+        "rssi": int(round(quality / 2 - 100)),
+        "channel": 0,
+        "bssid": mac,
+        "phy": associated.get("phy") or "",
+        "frequencyMhz": 0,
+    }
+
+
 def snapshot_interface(listed_address: int) -> tuple[GUID, str, str]:
     """從列舉緩衝區抄出網卡。呼叫端可以接著釋放或覆蓋那塊緩衝區。"""
     info = ctypes.cast(listed_address, ctypes.POINTER(WLAN_INTERFACE_INFO_LIST)).contents
@@ -360,8 +394,10 @@ class WifiScanner:
                 "state": self.interface_state,
             }
 
-    def scan_entries(self, timeout: float = 5.0) -> list[dict]:
+    def scan_entries(self, timeout: float = 5.0, quick: bool = False) -> list[dict]:
         with self._lock:
+            if quick:
+                return self._quick_entries()
             self._await_scan(timeout)
             try:
                 return self._read_bss()
@@ -372,6 +408,31 @@ class WifiScanner:
             self._guid, self.interface_name, self.interface_state = self._read_interface()
             self._await_scan(timeout)
             return self._read_bss()
+
+    def _quick_entries(self) -> list[dict]:
+        """路線錄製用。讀目前清單，不把每一筆都卡在完整掃描上。"""
+        self._request_scan_if_due()
+        try:
+            entries = self._read_bss()
+        except WifiError as exc:
+            if exc.winerror != ERROR_NOT_FOUND:
+                raise
+            self._guid, self.interface_name, self.interface_state = self._read_interface()
+            entries = self._read_bss()
+        if entries or self._scan_seen_complete:
+            return entries
+        self._await_scan(4.0)
+        return self._read_bss()
+
+    def _request_scan_if_due(self) -> None:
+        now = time.time()
+        if now - self._scan_mark < 3.5:
+            return
+        self._scan_event.clear()
+        rc = int(wlan.WlanScan(self._handle, ctypes.byref(self._guid), None, None, None))
+        if rc == ERROR_SUCCESS:
+            self._scan_pending = True
+            self._scan_mark = now
 
     def _await_scan(self, timeout: float) -> None:
         started = time.time()
@@ -492,11 +553,11 @@ class WifiScanner:
             "apCount": len(entries),
         }
 
-    def measure(self, ssid: str) -> dict:
+    def measure(self, ssid: str, quick: bool = False) -> dict:
         target = (ssid or "").strip()
         if not target:
             raise WifiError("請先選擇要檢測的 Wi-Fi。")
-        entries = self.scan_entries()
+        entries = self.scan_entries(quick=quick)
         matched = [entry for entry in entries if entry["ssid"] == target]
         bands: dict[str, dict] = {}
         ap_count = {"2.4": 0, "5": 0, "6": 0}
@@ -515,12 +576,18 @@ class WifiScanner:
         for band, item in bands.items():
             if best is None or item["rssi"] > best["rssi"]:
                 best = {"band": band, **item}
+        associated = self.current_connection()
+        roam = "strongest"
+        if connected_to_target(associated, target):
+            linked = association_reading(entries, associated)
+            if linked is not None:
+                best = linked
+                roam = "connected"
         others = {"2.4": 0, "5": 0, "6": 0}
         for entry in entries:
             chosen = bands.get(entry["band"])
             if chosen and entry["channel"] == chosen["channel"] and entry["bssid"] != chosen["bssid"]:
                 others[entry["band"]] = others.get(entry["band"], 0) + 1
-        associated = self.current_connection()
         return {
             "time": datetime.now().astimezone().isoformat(timespec="seconds"),
             "ssid": target,
@@ -534,8 +601,9 @@ class WifiScanner:
             "apCount": ap_count,
             "sameChannelOthers": others,
             "interface": self.interface_name,
-            "associated": bool(associated and associated.get("ssid") == target),
+            "associated": bool(connected_to_target(associated, target)),
             "connectedSsid": associated.get("ssid") if associated else "",
+            "roam": roam,
         }
 
     def current_connection(self) -> dict | None:
@@ -570,7 +638,14 @@ class WifiScanner:
         ssid = decode_ssid(raw[524:524 + ssid_len]) if ssid_len else ""
         mac_at = 520 + 36 + 4
         bssid = _mac(raw[mac_at:mac_at + 6]) if len(raw) >= mac_at + 6 else ""
-        return {"ssid": ssid, "bssid": bssid}
+        phy = ""
+        quality = None
+        if len(raw) >= 580:
+            phy = PHY_LABEL.get(int.from_bytes(raw[568:572], "little"), "")
+            level = int.from_bytes(raw[576:580], "little")
+            if 0 <= level <= 100:
+                quality = level
+        return {"ssid": ssid, "bssid": bssid, "phy": phy, "signalQuality": quality}
 
     def ping_gateway(self, count: int = 4) -> dict:
         gateway = default_gateway()
